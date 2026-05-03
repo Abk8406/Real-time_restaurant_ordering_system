@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import get_db
 from app.core.email import send_order_notification
+from app.core.realtime import manager
 from app.deps import get_current_user, require_roles
 from app.models import MenuItem, Order, OrderItem, Restaurant, User, UserRole
 from app.schemas import OrderCreate, OrderRead, OrderStatusUpdate
@@ -23,7 +24,7 @@ def list_orders(current_user: User = Depends(get_current_user), db: Session = De
 
 
 @router.post("", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
-def create_order(
+async def create_order(
     payload: OrderCreate,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(require_roles([UserRole.customer])),
@@ -50,6 +51,9 @@ def create_order(
     order = Order(
         customer_id=current_user.id,
         restaurant_id=payload.restaurant_id,
+        customer_name=payload.customer_name,
+        customer_email=str(payload.customer_email),
+        customer_phone=payload.customer_phone,
         delivery_address=payload.delivery_address,
         total=round(total, 2),
     )
@@ -69,11 +73,20 @@ def create_order(
         .get(order.id)
     )
     background_tasks.add_task(send_order_notification, order, restaurant.owner.email)
+    await manager.broadcast(
+        {
+            "type": "order_created",
+            "order_id": order.id,
+            "restaurant_id": order.restaurant_id,
+            "customer_id": order.customer_id,
+            "status": order.status,
+        }
+    )
     return order
 
 
 @router.patch("/{order_id}/status", response_model=OrderRead)
-def update_order_status(
+async def update_order_status(
     order_id: int,
     payload: OrderStatusUpdate,
     current_user: User = Depends(require_roles([UserRole.owner, UserRole.admin])),
@@ -91,4 +104,13 @@ def update_order_status(
     order.status = payload.status
     db.commit()
     db.refresh(order)
+    await manager.broadcast(
+        {
+            "type": "order_status_changed",
+            "order_id": order.id,
+            "restaurant_id": order.restaurant_id,
+            "customer_id": order.customer_id,
+            "status": order.status,
+        }
+    )
     return order

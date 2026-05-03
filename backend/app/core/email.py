@@ -13,7 +13,8 @@ def send_order_notification(order: Order, owner_email: str | None = None) -> Non
     lines = [
         f"New order #{order.id}",
         f"Restaurant: {order.restaurant.name}",
-        f"Customer: {order.customer.name} ({order.customer.email})",
+        f"Customer: {order.customer_name or order.customer.name} ({order.customer_email or order.customer.email})",
+        f"Phone: {order.customer_phone}",
         f"Delivery address: {order.delivery_address}",
         f"Total: {order.total}",
         "",

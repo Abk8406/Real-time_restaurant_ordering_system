@@ -49,8 +49,18 @@ class MenuItemCreate(BaseModel):
     name: str
     category: str = "Main Course"
     description: str = ""
+    image_url: str = ""
     price: float = Field(gt=0)
     is_available: bool = True
+
+
+class MenuItemUpdate(BaseModel):
+    name: str | None = None
+    category: str | None = None
+    description: str | None = None
+    image_url: str | None = None
+    price: float | None = Field(default=None, gt=0)
+    is_available: bool | None = None
 
 
 class MenuItemRead(MenuItemCreate):
@@ -67,6 +77,9 @@ class OrderItemCreate(BaseModel):
 
 class OrderCreate(BaseModel):
     restaurant_id: int
+    customer_name: str
+    customer_email: EmailStr
+    customer_phone: str = Field(min_length=7, max_length=20)
     delivery_address: str
     items: list[OrderItemCreate]
 
@@ -86,6 +99,9 @@ class OrderRead(BaseModel):
     restaurant_id: int
     status: OrderStatus
     total: float
+    customer_name: str
+    customer_email: str
+    customer_phone: str
     delivery_address: str
     created_at: datetime
     items: list[OrderItemRead]

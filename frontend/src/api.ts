@@ -22,6 +22,7 @@ export type MenuItem = {
   name: string;
   category: string;
   description: string;
+  image_url: string;
   price: number;
   is_available: boolean;
 };
@@ -32,12 +33,20 @@ export type Order = {
   restaurant_id: number;
   status: string;
   total: number;
+  customer_name: string;
+  customer_email: string;
+  customer_phone: string;
   delivery_address: string;
   created_at: string;
   items: Array<{ id: number; menu_item_id: number; quantity: number; unit_price: number }>;
 };
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000/api";
+
+export function realtimeUrl() {
+  const base = API_URL.replace(/^http/, "ws").replace(/\/api$/, "");
+  return `${base}/api/ws`;
+}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -90,10 +99,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  updateMenuItem: (token: string, restaurantId: number, itemId: number, payload: Partial<Omit<MenuItem, "id" | "restaurant_id">>) =>
+    request<MenuItem>(`/restaurants/${restaurantId}/menu/${itemId}`, token, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteMenuItem: (token: string, restaurantId: number, itemId: number) =>
+    request<void>(`/restaurants/${restaurantId}/menu/${itemId}`, token, {
+      method: "DELETE",
+    }),
   orders: (token: string) => request<Order[]>("/orders", token),
   createOrder: (
     token: string,
-    payload: { restaurant_id: number; delivery_address: string; items: Array<{ menu_item_id: number; quantity: number }> }
+    payload: {
+      restaurant_id: number;
+      customer_name: string;
+      customer_email: string;
+      customer_phone: string;
+      delivery_address: string;
+      items: Array<{ menu_item_id: number; quantity: number }>;
+    }
   ) =>
     request<Order>("/orders", token, {
       method: "POST",

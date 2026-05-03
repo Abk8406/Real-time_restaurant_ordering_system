@@ -9,6 +9,7 @@ import {
   LogOut,
   MailCheck,
   MapPin,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -20,11 +21,12 @@ import {
   TimerReset,
   UserRound,
   Utensils,
+  X,
 } from "lucide-react";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
-import { MenuItem, Order, Restaurant, Role, User, api } from "./api";
+import { MenuItem, Order, Restaurant, Role, User, api, realtimeUrl } from "./api";
 
 const tokenKey = "restaurant_token";
 const foodCovers = [
@@ -57,6 +59,12 @@ const restaurantStory = [
   "Customers can browse breakfast, main course, meals, snacks, breads, and drinks in one place, then filter by meal type to find exactly what they want.",
   "When an order is confirmed, the owner can receive an email notification while the customer and kitchen dashboards keep refreshing for current status.",
 ];
+type RealtimeMessage = {
+  type: "order_created" | "order_status_changed" | "menu_changed";
+  restaurant_id?: number;
+  customer_id?: number;
+  order_id?: number;
+};
 
 function formatMoney(value: number) {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(value);
@@ -269,6 +277,8 @@ function CustomerDashboard({ token, user, onMessage }: { token: string; user: Us
   const [cart, setCart] = useState<Record<number, number>>({});
   const [query, setQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
+  const [page, setPage] = useState<"home" | "menu" | "cart" | "orders">("home");
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
 
   async function refresh() {
     const [restaurantData, orderData] = await Promise.all([api.restaurants(), api.orders(token)]);
@@ -286,13 +296,27 @@ function CustomerDashboard({ token, user, onMessage }: { token: string; user: Us
   }, []);
 
   useEffect(() => {
+    const socket = new WebSocket(realtimeUrl());
+    socket.onmessage = (event) => {
+      const message = JSON.parse(event.data) as RealtimeMessage;
+      if (message.type === "order_created" || message.type === "order_status_changed") {
+        void refresh().catch(() => undefined);
+      }
+      if (message.type === "menu_changed" && selected) {
+        void api.menu(selected).then(setMenu).catch(() => undefined);
+      }
+    };
+    return () => socket.close();
+  }, [selected]);
+
+  useEffect(() => {
     if (selected) void api.menu(selected).then(setMenu).catch((error) => onMessage(error.message));
   }, [selected]);
 
   async function placeOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selected) return;
-    const delivery_address = String(new FormData(event.currentTarget).get("delivery_address"));
+    const data = new FormData(event.currentTarget);
     const items = Object.entries(cart)
       .filter(([, quantity]) => quantity > 0)
       .map(([menu_item_id, quantity]) => ({ menu_item_id: Number(menu_item_id), quantity }));
@@ -300,23 +324,41 @@ function CustomerDashboard({ token, user, onMessage }: { token: string; user: Us
       onMessage("Add at least one item.");
       return;
     }
-    await api.createOrder(token, { restaurant_id: selected, delivery_address, items });
+    await api.createOrder(token, {
+      restaurant_id: selected,
+      customer_name: String(data.get("customer_name")),
+      customer_email: String(data.get("customer_email")),
+      customer_phone: String(data.get("customer_phone")),
+      delivery_address: String(data.get("delivery_address")),
+      items,
+    });
     setCart({});
-    onMessage("Order placed.");
+    setCheckoutOpen(false);
+    setPage("orders");
+    onMessage("Order confirmed. The restaurant owner has been notified.");
     await refresh();
   }
 
   const filteredMenu = menu.filter((item) => {
     const matchesCategory = activeCategory === "All" || item.category === activeCategory;
     const searchText = `${item.name} ${item.category} ${item.description}`.toLowerCase();
-    return matchesCategory && searchText.includes(query.toLowerCase());
+    return item.is_available && matchesCategory && searchText.includes(query.toLowerCase());
   });
   const selectedRestaurant = restaurants.find((restaurant) => restaurant.id === selected);
   const cartCount = Object.values(cart).reduce((sum, quantity) => sum + quantity, 0);
+  const cartItems = menu.filter((item) => (cart[item.id] ?? 0) > 0);
   const total = useMemo(() => menu.reduce((sum, item) => sum + item.price * (cart[item.id] ?? 0), 0), [menu, cart]);
 
   return (
     <section className="customer-page">
+      <nav className="customer-nav">
+        {(["home", "menu", "cart", "orders"] as const).map((item) => (
+          <button key={item} className={page === item ? "nav-tab active" : "nav-tab"} onClick={() => setPage(item)}>
+            {item === "cart" ? `Cart (${cartCount})` : item}
+          </button>
+        ))}
+      </nav>
+
       <div className="delivery-hero">
         <div>
           <span className="pill">
@@ -329,96 +371,146 @@ function CustomerDashboard({ token, user, onMessage }: { token: string; user: Us
             exactly what you want.
           </p>
         </div>
-        <div className="search-box">
-          <Search size={20} />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search dishes, meals, breakfast" />
-        </div>
-      </div>
-
-      <div className="category-strip">
-        {categories.map((category) => (
-          <button key={category} className={activeCategory === category ? "category-chip active" : "category-chip"} onClick={() => setActiveCategory(category)}>
-            <ChefHat size={16} />
-            {category}
-          </button>
-        ))}
-      </div>
-
-      <div className="shop-layout">
-        <section className="restaurant-section">
-          <div className="section-heading">
-            <div>
-              <span className="eyebrow">Our menu</span>
-              <h2>North Indian food available now</h2>
-            </div>
-            <small>{filteredMenu.length} dishes</small>
+        {page === "menu" && (
+          <div className="search-box">
+            <Search size={20} />
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search dishes, meals, breakfast" />
           </div>
-          {selectedRestaurant && (
-            <div className="single-restaurant-card">
-              <RestaurantCard restaurant={selectedRestaurant} active onClick={() => setSelected(selectedRestaurant.id)} />
-              <div className="kitchen-note">
-                <BadgeIndianRupee size={22} />
-                <div>
-                  <strong>Live restaurant ordering</strong>
-                  <small>After confirmation, the restaurant owner gets an email notification and order status stays refreshed.</small>
-                </div>
-              </div>
+        )}
+      </div>
+
+      {page === "home" && (
+        <div className="home-grid">
+          {selectedRestaurant && <RestaurantCard restaurant={selectedRestaurant} active onClick={() => setPage("menu")} />}
+          <div className="kitchen-note">
+            <BadgeIndianRupee size={22} />
+            <div>
+              <strong>Visit, browse, add to cart, confirm order</strong>
+              <small>Customers can see all food items with images and descriptions, then enter name, phone, email, and current address at checkout.</small>
             </div>
-          )}
-          <div className="dish-grid">
-            {filteredMenu.map((item) => (
-              <div key={item.id} className="dish-card">
-                <span className="dish-category">{item.category}</span>
-                <h3>{item.name}</h3>
-                <p>{item.description || "Freshly prepared"}</p>
-                <div>
-                  <strong>{formatMoney(item.price)}</strong>
-                  <div className="stepper">
-                    <button type="button" onClick={() => setCart({ ...cart, [item.id]: Math.max(0, (cart[item.id] ?? 0) - 1) })}>
-                      -
-                    </button>
-                    <strong>{cart[item.id] ?? 0}</strong>
-                    <button type="button" onClick={() => setCart({ ...cart, [item.id]: (cart[item.id] ?? 0) + 1 })}>
-                      +
-                    </button>
-                  </div>
-                </div>
-              </div>
+          </div>
+          <div className="category-showcase">
+            {categories.filter((category) => category !== "All").map((category) => (
+              <button key={category} className="category-tile" onClick={() => { setActiveCategory(category); setPage("menu"); }}>
+                <ChefHat size={18} />
+                <span>{category}</span>
+              </button>
             ))}
-            {!filteredMenu.length && <p className="muted">No dishes match this filter.</p>}
           </div>
-        </section>
+        </div>
+      )}
 
-        <aside className="cart-panel">
-          <div className="cart-header">
-            <div>
-              <span className="eyebrow">Your cart</span>
-              <h2>{selectedRestaurant?.name ?? "Choose a restaurant"}</h2>
-            </div>
-            <span className="cart-badge">{cartCount}</span>
+      {page === "menu" && (
+        <>
+          <div className="category-strip">
+            {categories.map((category) => (
+              <button key={category} className={activeCategory === category ? "category-chip active" : "category-chip"} onClick={() => setActiveCategory(category)}>
+                <ChefHat size={16} />
+                {category}
+              </button>
+            ))}
           </div>
-          <form onSubmit={placeOrder}>
-            <div className="menu-list">
-              {menu.filter((item) => (cart[item.id] ?? 0) > 0).map((item) => (
-                <MenuRow key={item.id} item={item} quantity={cart[item.id] ?? 0} onChange={(quantity) => setCart({ ...cart, [item.id]: quantity })} />
-              ))}
-              {!cartCount && <p className="muted">Add dishes from the menu to build your order.</p>}
+          <section className="restaurant-section">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">Our menu</span>
+                <h2>North Indian food available now</h2>
+              </div>
+              <small>{filteredMenu.length} dishes</small>
             </div>
-            <input name="delivery_address" placeholder="Flat, street, landmark" required />
-            <div className="bill-row">
-              <span>Total</span>
+            <div className="dish-grid">
+              {filteredMenu.map((item) => (
+                <FoodCard key={item.id} item={item} quantity={cart[item.id] ?? 0} onChange={(quantity) => setCart({ ...cart, [item.id]: quantity })} />
+              ))}
+              {!filteredMenu.length && <p className="muted">No dishes match this filter.</p>}
+            </div>
+          </section>
+        </>
+      )}
+
+      {page === "cart" && (
+        <section className="cart-page">
+          <div className="panel">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">Review cart</span>
+                <h2>{cartCount ? `${cartCount} items ready` : "Your cart is empty"}</h2>
+              </div>
               <strong>{formatMoney(total)}</strong>
             </div>
-            <button className="primary-button full" type="submit">
+            <div className="menu-list cart-list">
+              {cartItems.map((item) => (
+                <MenuRow key={item.id} item={item} quantity={cart[item.id] ?? 0} onChange={(quantity) => setCart({ ...cart, [item.id]: quantity })} />
+              ))}
+              {!cartItems.length && <p className="muted">Add dishes from the menu page to place an order.</p>}
+            </div>
+            <button className="primary-button full" type="button" disabled={!cartItems.length} onClick={() => setCheckoutOpen(true)}>
               <Bike size={18} />
-              Place order
+              Confirm and enter details
+            </button>
+          </div>
+        </section>
+      )}
+
+      {page === "orders" && <OrdersPanel title="Recent orders" orders={orders} />}
+
+      {checkoutOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <form className="checkout-modal" onSubmit={placeOrder}>
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">Confirm order</span>
+                <h2>Delivery details</h2>
+              </div>
+              <button className="icon-button" type="button" onClick={() => setCheckoutOpen(false)} title="Close checkout">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="checkout-summary">
+              {cartItems.map((item) => (
+                <span key={item.id}>
+                  {cart[item.id]} x {item.name}
+                </span>
+              ))}
+              <strong>Total: {formatMoney(total)}</strong>
+            </div>
+            <input name="customer_name" defaultValue={user.name} placeholder="Full name" required />
+            <input name="customer_phone" placeholder="Mobile number" required minLength={7} maxLength={20} />
+            <input name="customer_email" type="email" defaultValue={user.email} placeholder="Gmail / email address" required />
+            <textarea name="delivery_address" placeholder="Current complete address with landmark" required />
+            <button className="primary-button full" type="submit">
+              <MailCheck size={18} />
+              Place confirmed order
             </button>
           </form>
-        </aside>
-      </div>
-
-      <OrdersPanel title="Recent orders" orders={orders} />
+        </div>
+      )}
     </section>
+  );
+}
+
+function FoodCard({ item, quantity, onChange }: { item: MenuItem; quantity: number; onChange: (quantity: number) => void }) {
+  return (
+    <article className="food-card">
+      <img src={item.image_url || "https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&w=900&q=80"} alt={item.name} />
+      <div className="food-card-body">
+        <span className="dish-category">{item.category}</span>
+        <h3>{item.name}</h3>
+        <p>{item.description || "Freshly prepared"}</p>
+        <div className="food-card-footer">
+          <strong>{formatMoney(item.price)}</strong>
+          <div className="stepper">
+            <button type="button" onClick={() => onChange(Math.max(0, quantity - 1))}>
+              -
+            </button>
+            <strong>{quantity}</strong>
+            <button type="button" onClick={() => onChange(quantity + 1)}>
+              +
+            </button>
+          </div>
+        </div>
+      </div>
+    </article>
   );
 }
 
@@ -475,7 +567,9 @@ function MenuRow({ item, quantity, onChange }: { item: MenuItem; quantity: numbe
 function OwnerDashboard({ token, user, onMessage }: { token: string; user: User; onMessage: (message: string) => void }) {
   const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [ownerMenu, setOwnerMenu] = useState<MenuItem[]>([]);
   const [activeRestaurant, setActiveRestaurant] = useState<number | null>(null);
+  const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
 
   async function refresh() {
     const [restaurantData, orderData] = await Promise.all([api.restaurants(), api.orders(token)]);
@@ -485,12 +579,37 @@ function OwnerDashboard({ token, user, onMessage }: { token: string; user: User;
     if (!activeRestaurant && owned[0]) setActiveRestaurant(owned[0].id);
   }
 
+  async function refreshOwnerMenu(restaurantId = activeRestaurant) {
+    if (!restaurantId) return;
+    setOwnerMenu(await api.menu(restaurantId));
+  }
+
   useEffect(() => {
     void refresh().catch((error) => onMessage(error.message));
     const timer = window.setInterval(() => {
       void refresh().catch(() => undefined);
     }, 6000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    void refreshOwnerMenu().catch((error) => onMessage(error.message));
+  }, [activeRestaurant]);
+
+  useEffect(() => {
+    const socket = new WebSocket(realtimeUrl());
+    socket.onmessage = (event) => {
+      const message = JSON.parse(event.data) as RealtimeMessage;
+      if (message.type === "order_created") {
+        onMessage(`New order #${message.order_id} received.`);
+        void refresh().catch(() => undefined);
+      }
+      if (message.type === "order_status_changed" || message.type === "menu_changed") {
+        void refresh().catch(() => undefined);
+        void refreshOwnerMenu().catch(() => undefined);
+      }
+    };
+    return () => socket.close();
   }, []);
 
   async function addRestaurant(event: FormEvent<HTMLFormElement>) {
@@ -513,11 +632,38 @@ function OwnerDashboard({ token, user, onMessage }: { token: string; user: User;
       name: String(data.get("name")),
       category: String(data.get("category")),
       description: String(data.get("description")),
+      image_url: String(data.get("image_url")),
       price: Number(data.get("price")),
       is_available: true,
     });
     event.currentTarget.reset();
     onMessage("Menu item added.");
+    await refreshOwnerMenu();
+  }
+
+  async function updateMenuItem(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeRestaurant || !editingItem) return;
+    const data = new FormData(event.currentTarget);
+    await api.updateMenuItem(token, activeRestaurant, editingItem.id, {
+      name: String(data.get("name")),
+      category: String(data.get("category")),
+      description: String(data.get("description")),
+      image_url: String(data.get("image_url")),
+      price: Number(data.get("price")),
+      is_available: data.get("is_available") === "on",
+    });
+    setEditingItem(null);
+    onMessage("Menu item updated.");
+    await refreshOwnerMenu();
+  }
+
+  async function deleteMenuItem(itemId: number) {
+    if (!activeRestaurant) return;
+    await api.deleteMenuItem(token, activeRestaurant, itemId);
+    if (editingItem?.id === itemId) setEditingItem(null);
+    onMessage("Menu item deleted.");
+    await refreshOwnerMenu();
   }
 
   async function updateStatus(orderId: number, status: string) {
@@ -557,6 +703,7 @@ function OwnerDashboard({ token, user, onMessage }: { token: string; user: User;
             ))}
           </select>
           <input name="description" placeholder="Description" />
+          <input name="image_url" placeholder="Image URL" />
           <input name="price" type="number" min="0.01" step="0.01" placeholder="Price" required />
           <button className="primary-button" type="submit">
             <Plus size={18} />
@@ -568,6 +715,70 @@ function OwnerDashboard({ token, user, onMessage }: { token: string; user: User;
         {restaurants.map((restaurant) => (
           <RestaurantCard key={restaurant.id} restaurant={restaurant} active={activeRestaurant === restaurant.id} onClick={() => setActiveRestaurant(restaurant.id)} />
         ))}
+      </div>
+      <div className="owner-menu-layout">
+        <div className="panel">
+          <div className="section-heading">
+            <div>
+              <span className="eyebrow">Menu control</span>
+              <h2>Manage food items</h2>
+            </div>
+            <small>{ownerMenu.length} items</small>
+          </div>
+          <div className="owner-menu-list">
+            {ownerMenu.map((item) => (
+              <div className="owner-menu-row" key={item.id}>
+                <div>
+                  <strong>{item.name}</strong>
+                  <small>
+                    {item.category} / {formatMoney(item.price)} / {item.is_available ? "Available" : "Hidden"}
+                  </small>
+                </div>
+                <div className="row-actions">
+                  <button className="icon-button" type="button" onClick={() => setEditingItem(item)} title="Edit item">
+                    <Pencil size={16} />
+                  </button>
+                  <button className="icon-button danger-button" type="button" onClick={() => void deleteMenuItem(item.id)} title="Delete item">
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+            ))}
+            {!ownerMenu.length && <p className="muted">No menu items yet.</p>}
+          </div>
+        </div>
+        {editingItem && (
+          <form className="panel form-panel" onSubmit={updateMenuItem}>
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">Edit item</span>
+                <h2>{editingItem.name}</h2>
+              </div>
+              <button className="icon-button" type="button" onClick={() => setEditingItem(null)} title="Close edit form">
+                <X size={16} />
+              </button>
+            </div>
+            <input name="name" defaultValue={editingItem.name} placeholder="Dish name" required />
+            <select name="category" defaultValue={editingItem.category}>
+              {categories.filter((category) => category !== "All").map((category) => (
+                <option key={category} value={category}>
+                  {category}
+                </option>
+              ))}
+            </select>
+            <input name="description" defaultValue={editingItem.description} placeholder="Description" />
+            <input name="image_url" defaultValue={editingItem.image_url} placeholder="Image URL" />
+            <input name="price" type="number" min="0.01" step="0.01" defaultValue={editingItem.price} placeholder="Price" required />
+            <label className="toggle-row">
+              <input name="is_available" type="checkbox" defaultChecked={editingItem.is_available} />
+              Available for customers
+            </label>
+            <button className="primary-button" type="submit">
+              <Pencil size={18} />
+              Update item
+            </button>
+          </form>
+        )}
       </div>
       <OrdersPanel title="Restaurant orders" orders={orders} onStatus={updateStatus} />
     </section>

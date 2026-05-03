@@ -58,6 +58,7 @@ class MenuItem(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     category: Mapped[str] = mapped_column(String(80), default="Main Course", nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
+    image_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     price: Mapped[float] = mapped_column(Float, nullable=False)
     is_available: Mapped[bool] = mapped_column(default=True)
 
@@ -73,6 +74,9 @@ class Order(Base):
     restaurant_id: Mapped[int] = mapped_column(ForeignKey("restaurants.id"), nullable=False)
     status: Mapped[OrderStatus] = mapped_column(SqlEnum(OrderStatus), default=OrderStatus.pending, nullable=False)
     total: Mapped[float] = mapped_column(Float, nullable=False)
+    customer_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    customer_email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    customer_phone: Mapped[str] = mapped_column(String(30), default="", nullable=False)
     delivery_address: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

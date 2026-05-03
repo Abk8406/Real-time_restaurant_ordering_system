@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
 from app.core.database import Base, engine
 from app.core.schema import ensure_runtime_schema
-from app.routers import admin, auth, orders, restaurants
+from app.routers import admin, auth, orders, realtime, restaurants
 
 
 settings = get_settings()
@@ -26,6 +26,7 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(restaurants.router, prefix="/api")
 app.include_router(orders.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
+app.include_router(realtime.router, prefix="/api")
 
 
 @app.get("/api/health")
